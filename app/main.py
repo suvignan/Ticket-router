@@ -15,6 +15,7 @@ from pydantic import BaseModel
 from starlette.background import BackgroundTask
 
 from src import prediction_log
+from src.request_metrics import request_metrics
 from src.constants import PARAMS_FILE, ROOT
 from src.serving import MANIFEST, load_bundle
 from src.text import clean_text, is_no_content
@@ -45,6 +46,15 @@ def create_app(cfg: dict, junk_rules: dict, manifest: Path = MANIFEST, root: Pat
     async def lifespan(app: FastAPI):
         app.state.bundle = load_bundle(cfg, manifest, root)    # ONCE per process; raises (= no service) on a checksum mismatch
         app.state.threshold = cfg["thresholds"][cfg["model"]]
+        vec = getattr(app.state.bundle, "vec", None)          # TF-IDF models: drift metrics use the model's own tokens
+        app.state.analyzer = vec.build_analyzer() if vec is not None else None
+        app.state.vocab = vec.vocabulary_ if vec is not None else None
+        # Replays (Model Drift Day 11) may set traffic='replay' and the original time with the headers X-Replay: 1 and
+        # X-Replay-Time, but ONLY if this server was started with ALLOW_REPLAY=1. Never set on Render: a public
+        # request can't mark itself as a replay or backdate its row.
+        app.state.allow_replay = os.environ.get("ALLOW_REPLAY") == "1"
+        if app.state.allow_replay:
+            log.warning("ALLOW_REPLAY=1: X-Replay headers are honoured (never in production)")
         if not db_url:
             log.warning("DATABASE_URL not set: prediction rows are NOT stored (stdout log only)")
         yield
@@ -63,13 +73,18 @@ def create_app(cfg: dict, junk_rules: dict, manifest: Path = MANIFEST, root: Pat
         request.state.request_id = rid
         bundle, threshold, text = request.app.state.bundle, request.app.state.threshold, req.text
 
-        def respond(status=200, **body):
+        replay = request.app.state.allow_replay and request.headers.get("X-Replay") == "1"
+
+        def respond(status=200, metrics=None, **body):
             # Privacy: the raw text is never logged or stored. Its sha256 only for texts we actually route (not 413)
             record = {"request_id": rid, "status": status, "text_len": len(text), "model": bundle.name,
                       "model_sha256": bundle.model_sha256[:12],
                       "text_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest() if status == 200 else None,
                       **{k: body.get(k) for k in ("decision", "team", "confidence", "reason")},
-                      "latency_ms": round((time.perf_counter() - start) * 1000, 1)}
+                      "latency_ms": round((time.perf_counter() - start) * 1000, 1),
+                      **(metrics or {}),
+                      "traffic": "replay" if replay else "live",
+                      "created_at": request.headers.get("X-Replay-Time") if replay else None}
             log.info(json.dumps(record))
             return JSONResponse(status_code=status, content={**body, "request_id": rid},
                                 background=BackgroundTask(save_row, db_url, record) if db_url else None)
@@ -81,14 +96,17 @@ def create_app(cfg: dict, junk_rules: dict, manifest: Path = MANIFEST, root: Pat
                     truncated_for_model=False)
         clean = clean_text(text)
         reason = "no_content" if is_no_content(text, junk_rules) else "too_short" if len(clean) < cfg["min_chars"] else None
+        analyzer, vocab = request.app.state.analyzer, request.app.state.vocab
         if reason:                                 # model NOT called: it never saw text like this
-            return respond(decision="review", team=None, confidence=None, top2=None, reason=reason, **base)
+            return respond(decision="review", team=None, confidence=None, top2=None, reason=reason,
+                           metrics=request_metrics(text, clean, analyzer, vocab), **base)
 
         p = bundle.predict_proba(text)
         top = np.argsort(p)[::-1][:2]
         confidence = float(p[top[0]])
         low = confidence < threshold
         return respond(decision="review" if low else "auto_route", team=bundle.labels[top[0]], confidence=confidence,
+                       metrics=request_metrics(text, clean, analyzer, vocab, p),
                        top2=[{"team": bundle.labels[i], "probability": float(p[i])} for i in top],
                        reason="low_confidence" if low else None,
                        **{**base, "truncated_for_model": bundle.name == "bert" and len(clean.split()) > 350})

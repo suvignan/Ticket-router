@@ -54,13 +54,13 @@ with open(server_log, "w", encoding="utf-8") as out:
         with closing(psycopg2.connect(DB, connect_timeout=10)) as conn, conn.cursor() as cur:
             for _ in range(30):                                  # inserts run AFTER each response: give them a moment
                 cur.execute("SELECT request_id::text, status, text_sha256, text_len, model, model_sha256, decision, team,"
-                            " confidence, reason, latency_ms FROM predictions WHERE request_id::text = ANY(%s)", (list(sent),))
+                            " confidence, reason, latency_ms FROM tickets.predictions WHERE request_id::text = ANY(%s)", (list(sent),))
                 rows = cur.fetchall()
                 conn.commit()
                 if len(rows) == len(sent):
                     break
                 time.sleep(1)
-            cur.execute("SELECT column_name FROM information_schema.columns WHERE table_name = 'predictions' ORDER BY ordinal_position")
+            cur.execute("SELECT column_name FROM information_schema.columns WHERE table_schema = 'tickets' AND table_name = 'predictions' ORDER BY ordinal_position")
             columns = [c for (c,) in cur.fetchall()]
     finally:
         server.terminate()

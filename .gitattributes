@@ -1,2 +1,7 @@
+# LF everywhere, on every OS: DVC hashes the raw bytes of code deps (src/, config/), so a Windows checkout with
+# CRLF would make a fresh clone's dvc.lock look "changed" and re-run the whole pipeline.
+* text=auto eol=lf
+*.bat text eol=crlf
+
 # Fixtures are compared by exact bytes (sha256): never let git convert their line endings (LF <-> CRLF)
 tests/fixtures/** -text
