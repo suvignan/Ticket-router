@@ -31,11 +31,18 @@ class PredictRequest(BaseModel):
     text: str                                      # length checked by hand: Pydantic max_length would answer 422, contract says 413
 
 
+# Since startup, shown on /health. A lost row was silent before (Model Drift Day 11: 13% of a replay's rows): now
+# the drift job reads these and treats more than 1% failed as a data contract failure (biased sample).
+LOG_COUNTS = {"log_writes": 0, "log_write_failures": 0}
+
+
 def save_row(url: str, record: dict) -> None:
-    """Runs AFTER the response is sent. A down database must never break routing: log the error, lose the row."""
+    """Runs AFTER the response is sent. A down database must never break routing: log the error, count it, lose the row."""
+    LOG_COUNTS["log_writes"] += 1
     try:
         prediction_log.insert(url, record)
     except Exception as e:
+        LOG_COUNTS["log_write_failures"] += 1
         log.error(json.dumps({"request_id": record["request_id"], "db_error": type(e).__name__}))
 
 
@@ -114,12 +121,12 @@ def create_app(cfg: dict, junk_rules: dict, manifest: Path = MANIFEST, root: Pat
     @app.get("/health")
     def health(request: Request):
         ok = getattr(request.app.state, "bundle", None) is not None      # no model call: polled often, must cost nothing
-        return JSONResponse(status_code=200 if ok else 503, content={"status": "ok" if ok else "loading"})
+        return JSONResponse(status_code=200 if ok else 503, content={"status": "ok" if ok else "loading", **LOG_COUNTS})
 
     @app.get("/version")
     def version(request: Request):
         b = request.app.state.bundle
-        return {"model": b.name, "checksums": b.checksums, "thresholds": cfg["thresholds"],
+        return {"model": b.name, "model_sha256": b.model_sha256[:12], "checksums": b.checksums, "thresholds": cfg["thresholds"],
                 "active_threshold": request.app.state.threshold, "git_commit": os.environ.get("GIT_COMMIT", "unknown")}
 
     return app

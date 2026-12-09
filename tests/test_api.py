@@ -72,7 +72,20 @@ def test_missing_text_is_422(client):
 
 
 def test_health(client):
-    assert client.get("/health").json() == {"status": "ok"}
+    assert client.get("/health").json()["status"] == "ok"
+
+
+def test_failed_log_write_is_counted(monkeypatch):
+    """Model Drift Day 12: a lost log row is counted (shown on /health), never silent."""
+    from app import main
+
+    def broken(url, record):
+        raise ConnectionError("Neon unreachable")
+
+    monkeypatch.setattr(main.prediction_log, "insert", broken)
+    monkeypatch.setattr(main, "LOG_COUNTS", {"log_writes": 0, "log_write_failures": 0})
+    main.save_row("postgresql://unused", {"request_id": "r1"})
+    assert main.LOG_COUNTS == {"log_writes": 1, "log_write_failures": 1}
 
 
 def test_version_matches_own_manifest(client, trained):
