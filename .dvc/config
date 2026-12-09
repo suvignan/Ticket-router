@@ -1,5 +1,7 @@
 [core]
-    remote = origin
+    remote = s3
 ['remote "origin"']
     url = https://dagshub.com/srisuvignan/Ticket-router.dvc
-    verify = true
+['remote "s3"']
+    url = s3://dvc
+    endpointurl = https://dagshub.com/srisuvignan/Ticket-router.s3

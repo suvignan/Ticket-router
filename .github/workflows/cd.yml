@@ -1,6 +1,7 @@
 # CD: only code that already PASSED CI on main gets an image. Secrets live here, never in CI.
 # dvc pull -> verify checksums -> build (models baked in) -> push to GHCR -> tell Render to deploy THAT image.
 # Repo secrets: DAGSHUB_TOKEN (DVC read), RENDER_DEPLOY_HOOK (Render > service > Settings > Deploy Hook).
+# Render: the service image is ghcr.io/suvignan/ticket-router:latest (set once).
 name: CD
 
 on:
@@ -33,10 +34,10 @@ jobs:
 
       - name: Pull model files from DagsHub
         run: |
-          pip install -q dvc==3.67.1
-          dvc remote modify origin --local auth basic
-          dvc remote modify origin --local user srisuvignan
-          dvc remote modify origin --local password "$DAGSHUB_TOKEN"
+          pip install -q dvc==3.67.1 dvc-s3==3.3.0
+          # DagsHub's S3 endpoint (the default remote): its plain-HTTP endpoint silently truncates large downloads
+          dvc remote modify s3 --local access_key_id "$DAGSHUB_TOKEN"
+          dvc remote modify s3 --local secret_access_key "$DAGSHUB_TOKEN"
           dvc pull models/tfidf_b.joblib.dvc models/logreg_b.joblib.dvc models/label_order.json.dvc \
                    models/bert.onnx.dvc models/bert_vocab.txt.dvc
         env:
@@ -57,9 +58,20 @@ jobs:
         with:
           context: .
           push: true
-          tags: ghcr.io/suvignan/ticket-router:${{ env.SHA }}
+          # :SHA stays forever (rollback = redeploy an old tag); :latest is what Render's service points at,
+          # so a new image never needs a manual tag change in Render (same as the recommender's image.yml)
+          tags: |
+            ghcr.io/suvignan/ticket-router:${{ env.SHA }}
+            ghcr.io/suvignan/ticket-router:latest
           build-args: GIT_COMMIT=${{ env.SHA }}
 
-      - name: Deploy this exact image on Render
-        if: env.HOOK != ''
-        run: curl -fsS -G -X POST "$HOOK" --data-urlencode "imgURL=ghcr.io/suvignan/ticket-router:$SHA" > /dev/null
+      - name: Tell Render to deploy the new image (no manual tag change)
+        run: |
+          # Render's service points at :latest; its secret Deploy Hook URL makes it pull and deploy the new image.
+          # A missing secret used to skip this step silently while the run stayed green: now it fails loudly.
+          if [ -z "$HOOK" ]; then
+            echo "::error::RENDER_DEPLOY_HOOK secret is not set (Render > service > Settings > Deploy Hook): nothing was deployed"
+            exit 1
+          fi
+          curl --fail --silent --show-error -X POST "$HOOK" > /dev/null
+          echo "Render deploy started"

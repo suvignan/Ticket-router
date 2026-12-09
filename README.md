@@ -193,11 +193,14 @@ pytest -q                                              # runs WITHOUT any data o
 To get the data and models, add DagsHub credentials locally (never committed):
 
 ```bash
-dvc remote modify origin --local auth basic
-dvc remote modify origin --local user <dagshub-user>
-dvc remote modify origin --local password <token>
-dvc pull
+dvc remote modify s3 --local access_key_id <dagshub-token>
+dvc remote modify s3 --local secret_access_key <dagshub-token>
+dvc pull            # default remote: DagsHub's S3 endpoint
 ```
+
+> Why S3 and not DagsHub's plain `.dvc` HTTP URL: over HTTP, DagsHub ends large downloads early, with no length and no
+> resume, so the 1.9 GB raw CSV arrived truncated (at a different point each try) and DVC stored it without complaint.
+> The model gate's canary caught it in a fresh clone. The S3 endpoint delivers the exact bytes.
 
 Run the API locally: `uvicorn app.main:app`, with `DATABASE_URL` set to store prediction rows.
 Or in Docker: `docker build -t ticket-router . && docker run -p 8000:8000 -e DATABASE_URL ticket-router`.

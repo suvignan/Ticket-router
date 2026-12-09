@@ -3,6 +3,7 @@
 pandas==3.0.6
 pyarrow==26.0.0
 dvc==3.67.1
+dvc-s3==3.3.0          # default remote = DagsHub's S3 endpoint (HTTP endpoint truncates big files)
 mlflow-skinny==3.18.0  # client only: logs to DagsHub's MLflow server
 python-dotenv==1.2.4
 pytest==9.2.0
